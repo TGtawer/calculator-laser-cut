@@ -354,16 +354,19 @@ ul.alert {
 /* ---------- Превью ---------- */
 
 .preview__canvas {
-  /* Толщина линий: обычные контуры и незамкнутые (предупреждение, поэтому толще). */
+  /* Толщина обводки внешних контуров, отверстий и незамкнутых контуров. */
   --stroke: 1px;
+  --stroke-hole: 0.75px;
   --stroke-open: 1.75px;
   display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
   place-items: center;
   height: clamp(200px, 55vw, 400px);
   margin-top: 14px;
   padding: 10px;
   border: 1px solid var(--color-border);
   border-radius: 6px;
+  overflow: hidden;
   /* Сетка-подложка: помогает оценить форму, не отвлекая. */
   background-color: #fbfbfc;
   background-image:
@@ -376,6 +379,7 @@ ul.alert {
 @media (max-width: 599px) {
   .preview__canvas {
     --stroke: 0.75px;
+    --stroke-hole: 0.6px;
     --stroke-open: 1.25px;
   }
 }
@@ -384,7 +388,6 @@ ul.alert {
   display: block;
   width: 100%;
   height: 100%;
-  overflow: visible;
 }
 
 .preview__empty {
@@ -412,6 +415,7 @@ ul.alert {
 
 .shape--hole {
   stroke: var(--color-accent);
+  stroke-width: var(--stroke-hole);
 }
 
 .shape--open {
