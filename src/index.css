@@ -354,10 +354,9 @@ ul.alert {
 /* ---------- Превью ---------- */
 
 .preview__canvas {
-  /* Толщина обводки внешних контуров, отверстий и незамкнутых контуров. */
+  /* Отверстия и незамкнутые контуры используют одну толщину обводки. */
   --stroke: 1px;
   --stroke-hole: 0.75px;
-  --stroke-open: 1.75px;
   display: grid;
   grid-template: minmax(0, 1fr) / minmax(0, 1fr);
   place-items: center;
@@ -375,12 +374,11 @@ ul.alert {
   background-size: 20px 20px;
 }
 
-/* На телефоне превью маленькое - линии тоньше, чтобы мелкие отверстия не слипались. */
+/* На телефоне превью меньше – тонкие линии помогают различать мелкие отверстия. */
 @media (max-width: 599px) {
   .preview__canvas {
     --stroke: 0.75px;
     --stroke-hole: 0.6px;
-    --stroke-open: 1.25px;
   }
 }
 
@@ -413,14 +411,17 @@ ul.alert {
   stroke: var(--color-graphite);
 }
 
+.shape--hole,
+.shape--open {
+  stroke-width: var(--stroke-hole);
+}
+
 .shape--hole {
   stroke: var(--color-accent);
-  stroke-width: var(--stroke-hole);
 }
 
 .shape--open {
   stroke: var(--color-open);
-  stroke-width: var(--stroke-open);
 }
 
 .legend {
