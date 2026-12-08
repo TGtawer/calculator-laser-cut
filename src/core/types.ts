@@ -6,6 +6,7 @@ export type WarningCode =
   | 'UNITS_ASSUMED_MM'
   | 'SUSPICIOUS_SIZE'
   | 'OPEN_CONTOUR'
+  | 'AMBIGUOUS_CUT'
   | 'DUPLICATES_REMOVED'
 
 /** Ошибки, при которых чертёж нельзя посчитать. */

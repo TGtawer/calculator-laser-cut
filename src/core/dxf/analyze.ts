@@ -1,6 +1,6 @@
 import type { Contour, DxfAnalysis, DxfError, WarningCode } from '../types.ts'
 import { DXF_CONFIG } from './config.ts'
-import { buildContours, nestingDepths, removeDuplicateShapes } from './contours.ts'
+import { buildContours, outerContourFlags, removeDuplicateShapes } from './contours.ts'
 import { emptyBbox, mergeBbox } from './geometry.ts'
 import { type ParsedDrawing, parseDxf } from './parse.ts'
 
@@ -11,18 +11,18 @@ export type AnalyzeOptions = {
 
 /**
  * Анализ разобранного чертежа: контуры, длина реза, прожиги, габарит, предупреждения (ТЗ 3.5).
- * Разбор файла (parseDxf) - отдельно, чтобы при переключении слоёв не читать файл заново.
+ * Файл разбирается отдельно (parseDxf), чтобы при переключении слоёв не читать его заново.
  */
 export function analyzeDxf(drawing: ParsedDrawing, options: AnalyzeOptions = {}): DxfAnalysis {
   const disabled = new Set(options.disabledLayers ?? [])
   const { shapes, removed } = removeDuplicateShapes(drawing.shapes.filter((s) => !disabled.has(s.layer)))
-  const drafts = buildContours(shapes, DXF_CONFIG.joinToleranceMm)
-  const depths = nestingDepths(drafts)
+  const { contours: drafts, ambiguousBranches } = buildContours(shapes, DXF_CONFIG.joinToleranceMm)
+  const isOuter = outerContourFlags(drafts)
 
   const contours: Contour[] = drafts.map((d, i) => ({
     points: d.points,
     closed: d.closed,
-    isOuter: depths[i] === 0,
+    isOuter: isOuter[i]!,
     lengthMm: d.lengthMm,
   }))
   const closedContours = contours.filter((c) => c.closed).length
@@ -43,14 +43,14 @@ export function analyzeDxf(drawing: ParsedDrawing, options: AnalyzeOptions = {})
   if (drafts.length > 0 && (size < DXF_CONFIG.minPlausibleSizeMm || size > DXF_CONFIG.maxPlausibleSizeMm)) {
     warnings.push('SUSPICIOUS_SIZE')
   }
-  if (openContours > 0) warnings.push('OPEN_CONTOUR')
+  if (drafts.some((d) => !d.closed && !d.commonCut)) warnings.push('OPEN_CONTOUR')
+  if (ambiguousBranches) warnings.push('AMBIGUOUS_CUT')
   if (removed > 0) warnings.push('DUPLICATES_REMOVED')
 
   return {
     cutLengthMm,
     closedContours,
     openContours,
-    // ТЗ 3.4: число прожигов = замкнутые контуры + незамкнутые.
     pierces: closedContours + openContours,
     outerContours,
     bbox,
