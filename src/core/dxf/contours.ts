@@ -1,4 +1,5 @@
 import type { Point } from '../types.ts'
+import { type CutGraph, commonCutPerimeter } from './commonCuts.ts'
 import { DXF_CONFIG } from './config.ts'
 import { type Bbox, type Segment, type Shape, arcPoint, distance, emptyBbox, mergeBbox } from './geometry.ts'
 import { shapeLength } from './length.ts'
@@ -10,6 +11,7 @@ export type ContourDraft = {
   closed: boolean
   lengthMm: number
   bbox: Bbox
+  commonCut?: true
 }
 
 // ---------- Дубли ----------
@@ -94,7 +96,7 @@ function makeContour(pieces: readonly Piece[], closed: boolean, tolerance: numbe
   for (const { shape, reversed } of pieces) {
     const part = sampleShape(shape)
     if (reversed) part.reverse()
-    // Стык соседних объектов совпадает с точностью до допуска - точку не дублируем.
+    // Стык соседних объектов совпадает с точностью до допуска – точку не дублируем.
     points.push(...(points.length > 0 ? part.slice(1) : part))
     mergeBbox(bbox, shapeBbox(shape))
     lengthMm += shapeLength(shape)
@@ -104,22 +106,28 @@ function makeContour(pieces: readonly Piece[], closed: boolean, tolerance: numbe
 }
 
 /**
- * Собирает контуры (ТЗ 3.4). Окружность, замкнутая полилиния, полный эллипс и замкнутый
- * сплайн - каждый отдельный замкнутый контур. Остальные объекты склеиваются в цепочки
- * по совпадению концов с допуском tolerance; цепочка, вернувшаяся в начало, замкнута.
+ * Собирает проходы по совпадающим концам (ТЗ 3.4). В группе с общим резом
+ * наружный периметр и внутренние линии идут отдельными проходами.
  */
-export function buildContours(shapes: readonly Shape[], tolerance: number = DXF_CONFIG.joinToleranceMm): ContourDraft[] {
+export function buildContours(shapes: readonly Shape[], tolerance: number = DXF_CONFIG.joinToleranceMm): {
+  contours: ContourDraft[]
+  ambiguousBranches: boolean
+} {
   const contours: ContourDraft[] = []
   const open: Shape[] = []
   for (const shape of shapes) {
     if (shape.closed) contours.push(makeContour([{ shape, reversed: false }], true, tolerance))
-    else open.push(shape)
+    else if (shape.segments.length === 1) open.push(shape)
+    else {
+      // К общей линии можно примкнуть и в промежуточной вершине открытой полилинии.
+      for (const segment of shape.segments) open.push({ ...shape, segments: [segment] })
+    }
   }
 
-  // Узлы - концы объектов, совпадающие с точностью до допуска. Поиск соседей через сетку
+  // Узлы – концы объектов, совпадающие с точностью до допуска. Поиск соседей через сетку
   // с ячейкой в допуск. Ячейки адресуются числовым хешем: при коллизии в корзину попадут
   // узлы чужой ячейки, но расстояние всё равно проверяется.
-  const nodes: { p: Point; edges: number[] }[] = []
+  const nodes: CutGraph['nodes'] = []
   const grid = new Map<number, number[]>()
   const cell = (v: number): number => Math.floor(v / tolerance)
   const nodeAt = (p: Point): number => {
@@ -130,12 +138,12 @@ export function buildContours(shapes: readonly Shape[], tolerance: number = DXF_
         const bucket = grid.get(hash2(cx + dx, cy + dy))
         if (!bucket) continue
         for (const id of bucket) {
-          if (distance(nodes[id]!.p, p) <= tolerance) return id
+          if (distance(nodes[id]!.point, p) <= tolerance) return id
         }
       }
     }
     const id = nodes.length
-    nodes.push({ p, edges: [] })
+    nodes.push({ point: p, exits: [] })
     const key = hash2(cx, cy)
     const bucket = grid.get(key)
     if (bucket) bucket.push(id)
@@ -143,40 +151,83 @@ export function buildContours(shapes: readonly Shape[], tolerance: number = DXF_
     return id
   }
 
-  const startNode: number[] = []
-  const endNode: number[] = []
-  open.forEach((shape, i) => {
-    startNode.push(nodeAt(shapeStart(shape)))
-    endNode.push(nodeAt(shapeEnd(shape)))
-    nodes[startNode[i]!]!.edges.push(i)
-    nodes[endNode[i]!]!.edges.push(i)
-  })
-
-  const used = new Array<boolean>(open.length).fill(false)
-  const walk = (from: number): void => {
-    const pieces: Piece[] = []
-    let node = from
-    for (;;) {
-      const edge = nodes[node]!.edges.find((i) => !used[i])
-      if (edge === undefined) break
-      used[edge] = true
-      // Вошли в объект с конца - проходим его в обратную сторону.
-      const reversed = startNode[edge] !== node
-      pieces.push({ shape: open[edge]!, reversed })
-      node = reversed ? startNode[edge]! : endNode[edge]!
-    }
-    if (pieces.length > 0) contours.push(makeContour(pieces, node === from, tolerance))
+  // Объединяем концы в порядке координат, чтобы один и тот же набор точек давал те же узлы.
+  const endpoints = open.flatMap((shape, i) => [
+    { point: shapeStart(shape), exit: 2 * i },
+    { point: shapeEnd(shape), exit: 2 * i + 1 },
+  ])
+  endpoints.sort((a, b) => a.point.x - b.point.x || a.point.y - b.point.y)
+  const nodeByExit: number[] = []
+  for (const { point, exit } of endpoints) {
+    const id = nodeAt(point)
+    nodeByExit[exit] = id
+    nodes[id]!.exits.push(exit)
   }
 
-  // Сначала цепочки от свободных концов (нечётная степень узла), затем оставшиеся циклы.
-  nodes.forEach((node, id) => {
-    if (node.edges.length % 2 === 1) while (node.edges.some((i) => !used[i])) walk(id)
-  })
-  open.forEach((_, i) => {
-    if (!used[i]) walk(startNode[i]!)
+  const graph: CutGraph = { shapes: open, nodes, nodeByExit }
+  const used = new Uint8Array(open.length)
+  const common = new Uint8Array(open.length)
+  const seen = new Uint8Array(nodes.length)
+  const piece = (exit: number): Piece => ({ shape: open[exit >> 1]!, reversed: exit % 2 === 1 })
+  let ambiguousBranches = false
+  nodes.forEach(({ exits }, start) => {
+    if (exits.length < 3 || seen[start]) return
+    const component = [start]
+    const edges: number[] = []
+    seen[start] = 1
+    for (const id of component) {
+      for (const exit of nodes[id]!.exits) {
+        if (exit % 2 === 0) edges.push(exit >> 1)
+        const next = nodeByExit[exit ^ 1]!
+        if (seen[next]) continue
+        seen[next] = 1
+        component.push(next)
+      }
+    }
+
+    const perimeter = commonCutPerimeter(graph, component, edges)
+    if (!perimeter) {
+      ambiguousBranches = true
+      return
+    }
+    contours.push(makeContour(perimeter.map(piece), true, tolerance))
+    for (const edge of edges) common[edge] = 1
+    for (const exit of perimeter) used[exit >> 1] = 1
+    for (const exit of perimeter) {
+      const node = nodes[nodeByExit[exit]!]!
+      node.exits = node.exits.filter((candidate) => !used[candidate >> 1])
+    }
   })
 
-  return contours
+  // После выделения периметров общие линии идут цепочками между их точками.
+  // В неоднозначной группе заканчиваем проход на каждом разветвлении.
+  const walk = (start: number): void => {
+    const pieces: Piece[] = []
+    let exit = start
+    let end: number
+    for (;;) {
+      used[exit >> 1] = 1
+      pieces.push(piece(exit))
+      end = nodeByExit[exit ^ 1]!
+      const exits = nodes[end]!.exits
+      if (exits.length !== 2) break
+      const next = exits.find((candidate) => !used[candidate >> 1])
+      if (next === undefined) break
+      exit = next
+    }
+    const contour = makeContour(pieces, end === nodeByExit[start], tolerance)
+    if (common[start >> 1]) contour.commonCut = true
+    contours.push(contour)
+  }
+  for (const { exits } of nodes) {
+    if (exits.length === 2) continue
+    for (const exit of exits) if (!used[exit >> 1]) walk(exit)
+  }
+  for (let edge = 0; edge < open.length; edge++) {
+    if (!used[edge]) walk(2 * edge)
+  }
+
+  return { contours, ambiguousBranches }
 }
 
 // ---------- Вложенность ----------
@@ -209,19 +260,19 @@ const bboxInside = (inner: Bbox, outer: Bbox): boolean =>
   inner.maxY <= outer.maxY + 1e-9
 
 /**
- * Глубина вложенности каждого контура: сколько замкнутых контуров его содержат (ТЗ 3.4).
+ * Внешний контур не вложен ни в один замкнутый (ТЗ 3.4).
  * A внутри B, если bbox A лежит внутри bbox B и точка A внутри многоугольника B.
- * Проверяются три точки A и берётся большинство - на случай, если одна легла на границу B.
+ * Проверяются три точки A и берётся большинство – на случай, если одна легла на границу B.
  * B должен быть больше A по площади, иначе два совпадающих контура «содержали» бы друг друга.
  *
  * Чтобы не сравнивать каждый контур со всеми (на тысячах отверстий это секунды),
  * замкнутые контуры раскладываются по сетке: B, содержащий A, обязательно содержит
- * центр габарита A, поэтому кандидаты - только контуры из ячейки этого центра.
+ * центр габарита A, поэтому кандидаты – только контуры из ячейки этого центра.
  */
-export function nestingDepths(contours: readonly ContourDraft[]): number[] {
+export function outerContourFlags(contours: readonly ContourDraft[]): boolean[] {
   const areas = contours.map((c) => (c.closed ? polygonArea(c.points) : 0))
   const containers = contours.flatMap((c, index) => (c.closed && areas[index]! > 0 ? [index] : []))
-  if (containers.length === 0) return contours.map(() => 0)
+  if (containers.length === 0) return contours.map(() => true)
 
   const world = emptyBbox()
   for (const i of containers) mergeBbox(world, contours[i]!.bbox)
@@ -239,17 +290,18 @@ export function nestingDepths(contours: readonly ContourDraft[]): number[] {
   }
 
   return contours.map((a, index) => {
+    // У распознанной общей линии уже есть охватывающий её периметр.
+    if (a.commonCut) return false
     const centerX = (a.bbox.minX + a.bbox.maxX) / 2
     const centerY = (a.bbox.minY + a.bbox.maxY) / 2
     const n = a.points.length
     const probes = [a.points[0]!, a.points[Math.floor(n / 3)]!, a.points[Math.floor((2 * n) / 3)]!]
-    let depth = 0
     for (const i of cells[row(centerY) * side + column(centerX)]!) {
       const b = contours[i]!
       if (i === index || areas[i]! <= areas[index]! || !bboxInside(a.bbox, b.bbox)) continue
       const hits = probes.filter((p) => pointInPolygon(p, b.points)).length
-      if (hits >= 2) depth++
+      if (hits >= 2) return false
     }
-    return depth
+    return true
   })
 }

@@ -37,6 +37,15 @@ describe('склейка в контуры (ТЗ 3.4)', () => {
     expect(a.warnings).toEqual(['OPEN_CONTOUR'])
   })
 
+  it('группировка близких концов не зависит от порядка отрезков', () => {
+    const entities = [line(0.008, 0, 0, 10), line(0, 0, -10, 0), line(0.016, 0, 10, 0)]
+    for (const order of [entities, entities.toReversed()]) {
+      const a = analyze(order)
+      expect(a.pierces).toBe(2)
+      expect(a.warnings).toEqual(['OPEN_CONTOUR'])
+    }
+  })
+
   it('полилиния без флага замкнутости, но с последней вершиной в первой - замкнута', () => {
     const a = analyze([lwpolyline([[0, 0], [10, 0], [10, 10], [0, 10], [0, 0]], false)])
     expect(counts(a)).toEqual({ closed: 1, open: 0, pierces: 1, outer: 1 })
@@ -52,12 +61,11 @@ describe('склейка в контуры (ТЗ 3.4)', () => {
     expect(counts(analyze([arc(0, 0, 10, 45, 45)]))).toEqual({ closed: 1, open: 0, pierces: 1, outer: 1 })
   })
 
-  it('разветвление («звезда» из трёх отрезков) не теряет длину; прожиги = замкнутые + незамкнутые', () => {
+  it('разветвление без периметра сохраняет все линии и требует проверки прожигов', () => {
     const a = analyze([line(0, 0, 10, 0), line(0, 0, -10, 0), line(0, 0, 0, 10)])
     expect(a.cutLengthMm).toBeCloseTo(30, 9)
-    expect(a.closedContours).toBe(0)
-    expect(a.pierces).toBe(a.openContours)
-    expect(a.openContours).toBeGreaterThanOrEqual(2)
+    expect(counts(a)).toEqual({ closed: 0, open: 3, pierces: 3, outer: 3 })
+    expect(a.warnings).toEqual(['OPEN_CONTOUR', 'AMBIGUOUS_CUT'])
   })
 
   it('точки превью: у замкнутого контура последняя точка не повторяет первую, длина - точная', () => {
@@ -68,6 +76,57 @@ describe('склейка в контуры (ТЗ 3.4)', () => {
     expect(Math.hypot(first.x - last.x, first.y - last.y)).toBeGreaterThan(0.01)
     for (const p of c!.points) expect(Math.hypot(p.x, p.y)).toBeCloseTo(10, 9)
     expect(c!.lengthMm).toBeCloseTo(20 * Math.PI, 12)
+  })
+})
+
+describe('общий рез', () => {
+  it('три детали в ряд дают периметр и две отдельные общие линии при любом порядке отрезков', () => {
+    const segments = [
+      [10, 40, 10, 0], [20, 40, 20, 0],
+      [10, 40, 0, 40], [0, 40, 0, 0],
+      [0, 0, 10, 0], [10, 0, 20, 0], [20, 0, 30, 0],
+      [30, 0, 30, 40], [30, 40, 20, 40], [20, 40, 10, 40],
+    ] as const
+    const perimeterAndCuts = segments.map(([x, y, u, v]) => line(x, y, u, v))
+    const reversed = segments.toReversed().map(([x, y, u, v]) => line(u, v, x, y))
+    const holes = [5, 15, 25].map((x) => circle(x, 20, 1, { layer: '8' }))
+
+    for (const entities of [perimeterAndCuts, reversed]) {
+      const all = analyze([...entities, ...holes])
+      expect(all.pierces).toBe(6)
+      expect(all.cutLengthMm).toBeCloseTo(220 + 6 * Math.PI, 9)
+      expect(all.warnings).toEqual([])
+
+      const cutOnly = analyze([...entities, ...holes], { disabledLayers: ['8'] })
+      expect(counts(cutOnly)).toEqual({ closed: 1, open: 2, pierces: 3, outer: 1 })
+      expect(cutOnly.contours.map((c) => c.lengthMm)).toEqual([140, 40, 40])
+      expect(cutOnly.warnings).toEqual([])
+    }
+  })
+
+  it('общая линия может стыковаться с промежуточной вершиной открытой полилинии', () => {
+    const a = analyze([
+      lwpolyline([[0, 0], [10, 0], [20, 0]], false),
+      lwpolyline([[20, 10], [10, 10], [0, 10]], false),
+      arc(20, 5, 5, -90, 90),
+      arc(0, 5, 5, 90, 270),
+      line(10, 0, 10, 5),
+      line(10, 5, 10, 10),
+    ])
+    expect(counts(a)).toEqual({ closed: 1, open: 1, pierces: 2, outer: 1 })
+    expect(a.cutLengthMm).toBeCloseTo(50 + 10 * Math.PI, 9)
+    expect(a.warnings).toEqual([])
+  })
+
+  it('пересекающиеся внутри периметра линии требуют проверки даже без узла пересечения в DXF', () => {
+    const a = analyze([
+      line(0, 0, 10, 0), line(10, 0, 20, 0), line(20, 0, 30, 0), line(30, 0, 30, 10),
+      line(30, 10, 20, 10), line(20, 10, 10, 10), line(10, 10, 0, 10), line(0, 10, 0, 0),
+      line(10, 0, 20, 10), line(20, 0, 10, 10),
+    ])
+    expect(a.warnings).toContain('AMBIGUOUS_CUT')
+    expect(a.pierces).toBe(6)
+    expect(a.cutLengthMm).toBeCloseTo(80 + 20 * Math.SQRT2, 9)
   })
 })
 

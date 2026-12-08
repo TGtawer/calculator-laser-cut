@@ -22,6 +22,8 @@ export function warningMessage(code: WarningCode, duplicatesRemoved = 0): string
       return 'Проверьте единицы чертежа'
     case 'OPEN_CONTOUR':
       return 'В чертеже есть незамкнутые контуры – проверьте файл'
+    case 'AMBIGUOUS_CUT':
+      return 'В чертеже есть неоднозначные разветвления реза – проверьте число прожигов по управляющей программе'
     case 'DUPLICATES_REMOVED':
       return `Удалены совпадающие дубли элементов: ${duplicatesRemoved}`
   }
